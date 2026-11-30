@@ -98,22 +98,37 @@ class UserContextResolver
         return $decoded;
     }
 
+    /** Prefix of the compressed X-User-Permissions form. */
+    public const string COMPRESSED_PERMISSIONS_PREFIX = 'gz:';
+
+    /** Largest decompressed permission list accepted. */
+    private const int MAX_PERMISSIONS_BYTES = 1048576;
+
     /**
-     * Decode base64-encoded permissions from gateway.
+     * Decode the permissions the gateway forwards. Two forms exist: base64 of
+     * the JSON list, or "gz:" + base64 of the deflated JSON list.
      */
     private static function decodePermissions($request): array
     {
-        $encoded = $request->header('X-User-Permissions');
-        if (!$encoded) {
+        $encoded = (string) $request->header('X-User-Permissions');
+        if ($encoded === '') {
             return [];
         }
 
-        try {
-            return json_decode(base64_decode($encoded), true) ?? [];
-        } catch (\Exception $e) {
-            Log::warning('Failed to decode X-User-Permissions', ['error' => $e->getMessage()]);
+        if (str_starts_with($encoded, self::COMPRESSED_PERMISSIONS_PREFIX)) {
+            $deflated = base64_decode(substr($encoded, strlen(self::COMPRESSED_PERMISSIONS_PREFIX)), true);
+            $json = $deflated === false ? false : @gzinflate($deflated, self::MAX_PERMISSIONS_BYTES);
+        } else {
+            $json = base64_decode($encoded, true);
+        }
+
+        $permissions = is_string($json) ? json_decode($json, true) : null;
+        if (!is_array($permissions)) {
+            Log::warning('Ignoring an X-User-Permissions header that could not be decoded.');
             return [];
         }
+
+        return array_values(array_filter($permissions, 'is_string'));
     }
 
     /**
